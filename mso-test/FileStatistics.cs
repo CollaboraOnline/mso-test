@@ -72,26 +72,21 @@ namespace mso_test
 
         public void saveFailedFileLists(DirectoryInfo baseDir, string typeName)
         {
-            string failConvertFilesName = typeName + failConvNameSuffix;
-            string fullFailConvertFilesName = Path.Combine(baseDir.FullName, failConvertFilesName);
-            if (failConvertFiles.ContainsKey(typeName))
-                WriteSetToFile(baseDir, failConvertFilesName, failConvertFiles[typeName]);
-            else if (File.Exists(fullFailConvertFilesName))
-                File.Delete(fullFailConvertFilesName);
+            SaveFileList(baseDir, typeName, failConvNameSuffix, failConvertFiles);
+            SaveFileList(baseDir, typeName, failOpenConvNameSuffix, failOpenConvertedFiles);
+            SaveFileList(baseDir, typeName, passOpenConvNameSuffix, passOpenConvertedFiles);
+        }
 
-            string failOpenConvertedFilesName = typeName + failOpenConvNameSuffix;
-            string fullFailOpenConvertedFilesName = Path.Combine(baseDir.FullName, failOpenConvertedFilesName);
-            if (failOpenConvertedFiles.ContainsKey(typeName))
-                WriteSetToFile(baseDir, failOpenConvertedFilesName, failOpenConvertedFiles[typeName]);
-            else if (File.Exists(fullFailOpenConvertedFilesName))
-                File.Delete(fullFailOpenConvertedFilesName);
-
-            string passOpenConvertedFilesName = typeName + passOpenConvNameSuffix;
-            string fullPassOpenConvertedFilesName = Path.Combine(baseDir.FullName, passOpenConvertedFilesName);
-            if (passOpenConvertedFiles.ContainsKey(typeName))
-                WriteSetToFile(baseDir, passOpenConvertedFilesName, passOpenConvertedFiles[typeName]);
-            else if (File.Exists(fullPassOpenConvertedFilesName))
-                File.Delete(fullPassOpenConvertedFilesName);
+        // Writes the list of files of the given type, or deletes the list left over from an earlier run
+        // if there are none
+        private static void SaveFileList(DirectoryInfo baseDir, string typeName, string nameSuffix, Dictionary<string, HashSet<string>> filesPerType)
+        {
+            string fileName = typeName + nameSuffix;
+            string fullFileName = Path.Combine(baseDir.FullName, fileName);
+            if (filesPerType.ContainsKey(typeName))
+                WriteSetToFile(baseDir, fileName, filesPerType[typeName]);
+            else if (File.Exists(fullFileName))
+                File.Delete(fullFileName);
         }
 
         public int getCurrFailOpenOriginalFilesNo(string typeName)
@@ -161,35 +156,29 @@ namespace mso_test
         public void addToFailConvertFiles(string typeName, string fileName)
         {
             lock (failLock)
-            {
-                if (!failConvertFiles.TryGetValue(typeName, out var fileSet))
-                {
-                    fileSet = new HashSet<string>();
-                    failConvertFiles.Add(typeName, fileSet);
-                }
-                fileSet.Add(fileName);
-            }
+                AddToFileSet(failConvertFiles, typeName, fileName);
         }
 
         public void addToFailOpenConvertedFiles(string typeName, string fileName)
         {
-            if (!failOpenConvertedFiles.TryGetValue(typeName, out var fileSet))
-            {
-                fileSet = new HashSet<string>();
-                failOpenConvertedFiles.Add(typeName, fileSet);
-            }
-            fileSet.Add(fileName);
+            AddToFileSet(failOpenConvertedFiles, typeName, fileName);
         }
 
         public void addToPassOpenConvertedFiles(string typeName, string fileName)
         {
-            if (!passOpenConvertedFiles.TryGetValue(typeName, out var fileSet))
+            AddToFileSet(passOpenConvertedFiles, typeName, fileName);
+        }
+
+        private static void AddToFileSet(Dictionary<string, HashSet<string>> filesPerType, string typeName, string fileName)
+        {
+            if (!filesPerType.TryGetValue(typeName, out var fileSet))
             {
                 fileSet = new HashSet<string>();
-                passOpenConvertedFiles.Add(typeName, fileSet);
+                filesPerType.Add(typeName, fileSet);
             }
             fileSet.Add(fileName);
         }
+
         public bool isFailOpenOriginalFile(string typeName, string fileName)
         {
             return failOpenOriginalFiles.TryGetValue(typeName, out var fileSet) && fileSet.Contains(fileName);
