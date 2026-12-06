@@ -225,7 +225,7 @@ namespace mso_test
             // In more recent versions --convert-to implies headless, but before 5.0 that doesn't seem to be the case
             loParams = "--headless --convert-to " + formatTo + " --outdir " + targetDir + " " + fullOrigFileName;
         }
-        public bool convertWithLO(ApplicationType application, string formatTo, string targetDir, string fullOrigFileName, string fullConvertedFileName)
+        public bool convertWithLO(ApplicationType application, string formatTo, string targetDir, string fullOrigFileName, string fullConvertedFileName, out bool timedOut)
         {
             if (File.Exists(fullConvertedFileName))
                 File.Delete(fullConvertedFileName);
@@ -241,7 +241,7 @@ namespace mso_test
             loProcess.StartInfo.ErrorDialog = false;
             loProcess.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
             loProcess.Start();
-            loProcess.WaitForExit((int)convertTimeout.TotalMilliseconds);
+            timedOut = !loProcess.WaitForExit((int)convertTimeout.TotalMilliseconds);
 
             bool success = killLOProcess(loProcess);
             // LO finishing might not mean successful conversion, if the file isn't there
@@ -676,12 +676,15 @@ namespace mso_test
 
                 // Round-trip file to MSO format
                 watch.Restart();
-                Task<(bool, int, string, string)> ConvertTask = Task.Run(() => ConvertFile(coolClient, application, fullFileName, convertedFileName, fileType, convertTo));
+                Task<(bool, int, string, string, bool)> ConvertTask = Task.Run(() => ConvertFile(coolClient, application, fullFileName, convertedFileName, fileType, convertTo));
                 if (!ConvertTask.Result.Item1)
                 {
                     Logger.Write($"Fail converting file {fileName}; {ConvertTask.Result.Item2} tries; {watch.ElapsedMilliseconds} ms; {ConvertTask.Result.Item4}");
                     fileStats.addTimeToConvert(fileType, watch.ElapsedMilliseconds);
-                    fileStats.addToFailConvertFiles(fileType, fileName);
+                    if (ConvertTask.Result.Item5)
+                        fileStats.addToTimeoutConvertFiles(fileType, fileName);
+                    else
+                        fileStats.addToFailConvertFiles(fileType, fileName);
                     continue;
                 }
                 else if (ConvertTask.Result.Item2 > 1)
@@ -700,7 +703,7 @@ namespace mso_test
                 FileInfo PDFexport = new FileInfo(convertedPDFFileName);
                 if (!PDFexport.Exists)
                 {
-                    Task<(bool, int, string, string)> PDFTask = Task.Run(() => ConvertFile(coolClient, application, fullFileName, convertedPDFFileName, fileType, "pdf"));
+                    Task<(bool, int, string, string, bool)> PDFTask = Task.Run(() => ConvertFile(coolClient, application, fullFileName, convertedPDFFileName, fileType, "pdf"));
                     if (!PDFTask.Result.Item1)
                     {
                         Logger.Write($"Fail creating PDF export; {fileName}; {PDFTask.Result.Item2} tries; {watch.ElapsedMilliseconds} ms; {PDFTask.Result.Item4}");
@@ -736,14 +739,17 @@ namespace mso_test
 
                 // Round-trip file to MSO format in LO
                 watch.Restart();
-                success = convertWithLO(application, convertTo, targetDir, fullFileName, convertedFileName);
+                success = convertWithLO(application, convertTo, targetDir, fullFileName, convertedFileName, out bool timedOut);
                 fileStats.addTimeToConvert(fileType, watch.ElapsedMilliseconds);
                 if (!success)
                 {
                     string loName, loParams;
                     getLOParams(application, convertTo, targetDir, fullFileName, out loName, out loParams);
-                    Logger.Write(fileName + " - Error during conversion with LO, full command used:\n\t" + loName + " " + loParams);
-                    fileStats.addToFailConvertFiles(fileType, fileName);
+                    Logger.Write(fileName + (timedOut ? " - Timeout" : " - Error") + " during conversion with LO, full command used:\n\t" + loName + " " + loParams);
+                    if (timedOut)
+                        fileStats.addToTimeoutConvertFiles(fileType, fileName);
+                    else
+                        fileStats.addToFailConvertFiles(fileType, fileName);
                 }
                 else
                     convertedFilesToTest.Enqueue((fileType, fileName));
@@ -756,7 +762,7 @@ namespace mso_test
                 FileInfo PDFexport = new FileInfo(convertedPDFFileName);
                 if (!PDFexport.Exists)
                 {
-                    success = convertWithLO(application, "pdf", targetDir, fullFileName, convertedPDFFileName);
+                    success = convertWithLO(application, "pdf", targetDir, fullFileName, convertedPDFFileName, out _);
                     if (!success)
                         Logger.Write($"Fail creating PDF export; {fileName}");
                 }
@@ -795,7 +801,7 @@ namespace mso_test
                     restartApplication(application);
                     OpenConvertedFileTask.Wait();
                     fileStats.addTimeToOpenConvertedFiles(fileType, watch.ElapsedMilliseconds);
-                    fileStats.addToFailOpenConvertedFiles(fileType, origFileName);
+                    fileStats.addToTimeoutOpenConvertedFiles(fileType, origFileName);
                     continue;
                 }
                 else if (!OpenConvertedFileTask.Result.Item1)
@@ -815,14 +821,16 @@ namespace mso_test
         }
 
         /*
-         * Returns: (success/failure, number of tries, converted file name, error message)
+         * Returns: (success/failure, number of tries, converted file name, error message, whether the last
+         * conversion attempt timed out)
          */
-        public static async Task<(bool, int, string, string)> ConvertFile(HttpClient convertService, ApplicationType application, string fullFileName, string convertedFileName, string fileType, string convertTo)
+        public static async Task<(bool, int, string, string, bool)> ConvertFile(HttpClient convertService, ApplicationType application, string fullFileName, string convertedFileName, string fileType, string convertTo)
         {
             const int maxConvertTries = 2;
             const int maxTestTries = 5;
             int totalTries = 0;
             string message = "";
+            bool timedOut = false;
             string convertToUri = convertService.BaseAddress + "cool/convert-to/" + convertTo;
             string capabilitiesUri = convertService.BaseAddress + "hosting/capabilities";
             // If first conversion is unsuccessful, test the endpoint, and retry conversion if succesful
@@ -831,6 +839,7 @@ namespace mso_test
                 using (var request = new HttpRequestMessage(new HttpMethod("POST"), convertToUri))
                 {
                     totalTries++;
+                    timedOut = false;
                     var multipartContent = new MultipartFormDataContent
                     {
                         { new ByteArrayContent(File.ReadAllBytes(fullFileName)), "data", Path.GetFileName(fullFileName) },
@@ -856,15 +865,22 @@ namespace mso_test
                                 using (FileStream fs = File.Open(convertedFileName, FileMode.Create))
                                 {
                                     await response.Content.CopyToAsync(fs);
-                                    return (true, totalTries, fs.Name, "");
+                                    return (true, totalTries, fs.Name, "", false);
                                 }
                             }
                         }
                         else
                         {
                             ctks.Cancel();
+                            timedOut = true;
                             message = "Timed out during convert";
                         }
+                    }
+                    catch (TaskCanceledException)
+                    {
+                        // HttpClient cancels the request when its own Timeout passes
+                        timedOut = true;
+                        message = "Timed out during convert";
                     }
                     catch (Exception ex)
                     {
@@ -910,7 +926,7 @@ namespace mso_test
                 if (!serviceSuccess)
                     break;
             }
-            return (false, totalTries, "", message);
+            return (false, totalTries, "", message, timedOut);
         }
 
         private static (bool, string) OpenWordDoc(string fileName, bool generatePDF)
@@ -1045,7 +1061,7 @@ namespace mso_test
             };
             System.Globalization.CultureInfo culture = new System.Globalization.CultureInfo("en-US");
             StringBuilder csv = new StringBuilder();
-            csv.AppendLine("Format,Total,Open failed,Total tested,Conversion failed,,Open failed after conversion,,Total succeeded,");
+            csv.AppendLine("Format,Total,Open failed,Total tested,Conversion failed (error),,Conversion failed (timeout),,Open failed after conversion (error),,Open failed after conversion (timeout),,Total succeeded,");
             foreach (string fileType in customSortedFileTypes)
             {
                 int failOpenFiles = fileStats.getCurrFailOpenOriginalFilesNo(fileType);
@@ -1057,24 +1073,33 @@ namespace mso_test
                     continue;
 
                 int failConvertFiles = fileStats.getFailConvertFilesNo(fileType);
+                int timeoutConvertFiles = fileStats.getTimeoutConvertFilesNo(fileType);
                 int failOpenConvertedFiles = fileStats.getFailOpenConvertedFilesNo(fileType);
-                int finalPassOpenFiles = passOpenFiles - failConvertFiles - failOpenConvertedFiles;
+                int timeoutOpenConvertedFiles = fileStats.getTimeoutOpenConvertedFilesNo(fileType);
+                int finalPassOpenFiles = passOpenFiles - failConvertFiles - timeoutConvertFiles - failOpenConvertedFiles - timeoutOpenConvertedFiles;
                 // passOpenFiles are the total actually tested files (=100%)
-                string failConvertFilesPercentage = String.Format(culture, "{0:0.0}%", Convert.ToDouble(failConvertFiles) / passOpenFiles * 100);
-                string failOpenConvertedFilesPercentage = String.Format(culture, "{0:0.0}%", Convert.ToDouble(failOpenConvertedFiles) / passOpenFiles * 100);
-                string finalPassOpenFilesPercentage = String.Format(culture, "{0:0.0}%", Convert.ToDouble(finalPassOpenFiles) / passOpenFiles * 100);
+                Func<int, string> percentageOfTested = count => String.Format(culture, "{0:0.0}%", Convert.ToDouble(count) / passOpenFiles * 100);
+                string failConvertFilesPercentage = percentageOfTested(failConvertFiles);
+                string timeoutConvertFilesPercentage = percentageOfTested(timeoutConvertFiles);
+                string failOpenConvertedFilesPercentage = percentageOfTested(failOpenConvertedFiles);
+                string timeoutOpenConvertedFilesPercentage = percentageOfTested(timeoutOpenConvertedFiles);
+                string finalPassOpenFilesPercentage = percentageOfTested(finalPassOpenFiles);
 
                 csv.AppendLine(
                     fileType.ToUpper() + "," + totalFiles + "," + (nativeMSOFileTypes.Contains(fileType) ? failOpenFiles.ToString() : "") + "," + passOpenFiles + "," +
-                    failConvertFiles + "," + failConvertFilesPercentage + "," + failOpenConvertedFiles + "," + failOpenConvertedFilesPercentage + "," + finalPassOpenFiles + "," + finalPassOpenFilesPercentage);
+                    failConvertFiles + "," + failConvertFilesPercentage + "," + timeoutConvertFiles + "," + timeoutConvertFilesPercentage + "," +
+                    failOpenConvertedFiles + "," + failOpenConvertedFilesPercentage + "," + timeoutOpenConvertedFiles + "," + timeoutOpenConvertedFilesPercentage + "," +
+                    finalPassOpenFiles + "," + finalPassOpenFilesPercentage);
                 
                 Logger.Write("\nFormat:                  " + fileType.ToUpper());
                 Logger.Write("Total:                   " + totalFiles);
                 Logger.Write("Open failed:             " + (nativeMSOFileTypes.Contains(fileType) ? failOpenFiles.ToString() : "-"));
                 Logger.Write("Total tested:            " + passOpenFiles);
                 Logger.Write("Conversion failure:      " + failConvertFiles + " (" + failConvertFilesPercentage + ")");
+                Logger.Write("Conversion timeout:      " + timeoutConvertFiles + " (" + timeoutConvertFilesPercentage + ")");
                 //Logger.Write("Crash in MSO:            ");
                 Logger.Write("Open failed after conv.: " + failOpenConvertedFiles + " (" + failOpenConvertedFilesPercentage + ")");
+                Logger.Write("Open timeout after conv.: " + timeoutOpenConvertedFiles + " (" + timeoutOpenConvertedFilesPercentage + ")");
                 Logger.Write("Total succeeded:         " + finalPassOpenFiles + " (" + finalPassOpenFilesPercentage + ")");
                 Logger.Write("\n");
                 Logger.Write("Time spent opening original files   : " + fileStats.getTimeToOpenOriginalFiles(fileType) / 1000 + " seconds");

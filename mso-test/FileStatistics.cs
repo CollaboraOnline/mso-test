@@ -24,7 +24,9 @@ namespace mso_test
         const string passOpenOrigNameSuffix = "-passOpenOriginalFiles.txt";
         const string passOpenOrigNameTmpSuffix = "-passOpenOriginalFiles-tmp.txt";
         const string failConvNameSuffix = "-failConvertFiles.txt";
+        const string timeoutConvNameSuffix = "-timeoutConvertFiles.txt";
         const string failOpenConvNameSuffix = "-failOpenConvertedFiles.txt";
+        const string timeoutOpenConvNameSuffix = "-timeoutOpenConvertedFiles.txt";
         const string passOpenConvNameSuffix = "-passOpenConvertedFiles.txt";
 
         // Temporary file streams that are filled when adding new items, and deleted in the end
@@ -35,11 +37,14 @@ namespace mso_test
 
         // Conversion might be done by multiple parallel tasks, let's lock the methods that manipulate the collections
         private Dictionary<string, HashSet<string>> failConvertFiles = new Dictionary<string, HashSet<string>>();
+        private Dictionary<string, HashSet<string>> timeoutConvertFiles = new Dictionary<string, HashSet<string>>();
         private Dictionary<string, long> timeToConvert = new Dictionary<string, long>();
         private object failLock = new object();
+        private object timeoutLock = new object();
         private object timeLock = new object();
 
         private Dictionary<string, HashSet<string>> failOpenConvertedFiles = new Dictionary<string, HashSet<string>>();
+        private Dictionary<string, HashSet<string>> timeoutOpenConvertedFiles = new Dictionary<string, HashSet<string>>();
         private Dictionary<string, long> timeToOpenConvertedFiles = new Dictionary<string, long>();
         private Dictionary<string, HashSet<string>> passOpenConvertedFiles = new Dictionary<string, HashSet<string>>();
 
@@ -73,7 +78,9 @@ namespace mso_test
         public void saveFailedFileLists(DirectoryInfo baseDir, string typeName)
         {
             SaveFileList(baseDir, typeName, failConvNameSuffix, failConvertFiles);
+            SaveFileList(baseDir, typeName, timeoutConvNameSuffix, timeoutConvertFiles);
             SaveFileList(baseDir, typeName, failOpenConvNameSuffix, failOpenConvertedFiles);
+            SaveFileList(baseDir, typeName, timeoutOpenConvNameSuffix, timeoutOpenConvertedFiles);
             SaveFileList(baseDir, typeName, passOpenConvNameSuffix, passOpenConvertedFiles);
         }
 
@@ -159,9 +166,20 @@ namespace mso_test
                 AddToFileSet(failConvertFiles, typeName, fileName);
         }
 
+        public void addToTimeoutConvertFiles(string typeName, string fileName)
+        {
+            lock (timeoutLock)
+                AddToFileSet(timeoutConvertFiles, typeName, fileName);
+        }
+
         public void addToFailOpenConvertedFiles(string typeName, string fileName)
         {
             AddToFileSet(failOpenConvertedFiles, typeName, fileName);
+        }
+
+        public void addToTimeoutOpenConvertedFiles(string typeName, string fileName)
+        {
+            AddToFileSet(timeoutOpenConvertedFiles, typeName, fileName);
         }
 
         public void addToPassOpenConvertedFiles(string typeName, string fileName)
@@ -196,9 +214,17 @@ namespace mso_test
         {
             return failConvertFiles.TryGetValue(typeName, out var fileSet) ? fileSet.Count : 0;
         }
+        public int getTimeoutConvertFilesNo(string typeName)
+        {
+            return timeoutConvertFiles.TryGetValue(typeName, out var fileSet) ? fileSet.Count : 0;
+        }
         public int getFailOpenConvertedFilesNo(string typeName)
         {
             return failOpenConvertedFiles.TryGetValue(typeName, out var fileSet) ? fileSet.Count : 0;
+        }
+        public int getTimeoutOpenConvertedFilesNo(string typeName)
+        {
+            return timeoutOpenConvertedFiles.TryGetValue(typeName, out var fileSet) ? fileSet.Count : 0;
         }
 
         public void addTimeToOpenOriginalFiles(string typeName, long timeSpanInMs)
