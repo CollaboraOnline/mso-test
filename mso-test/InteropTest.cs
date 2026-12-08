@@ -80,6 +80,11 @@ namespace mso_test
         Configuration config = new Configuration();
         FileStatistics fileStats = new FileStatistics();
 
+        // Desktop converter binaries in order of preference (in DesktopConverterLocation)
+        static readonly string[] desktopConverterNames = { "COConvert.exe", "soffice.exe" };
+        // Full path of the first desktop converter binary found (if found)
+        string desktopConverter = "";
+
         static word.Application wordApp;
         static excel.Application excelApp;
         static powerPoint.Application powerPointApp;
@@ -210,7 +215,7 @@ namespace mso_test
 
         public void getLOParams(ApplicationType application, string formatTo, string targetDir, string fullOrigFileName, out string loName, out string loParams)
         {
-            loName = Path.Combine(config.DesktopConverterLocation, "soffice.exe");
+            loName = desktopConverter;
 
             if (formatTo == "docx")
             {
@@ -344,10 +349,12 @@ namespace mso_test
 
             if (!test.config.OnlineConverter)
             {
-                string desktopConverter = Path.Combine(test.config.DesktopConverterLocation, "soffice.exe");
-                if (!File.Exists(desktopConverter))
+                test.desktopConverter = desktopConverterNames
+                    .Select(name => Path.Combine(test.config.DesktopConverterLocation, name))
+                    .FirstOrDefault(File.Exists) ?? "";
+                if (test.desktopConverter == "")
                 {
-                    Console.Error.WriteLine("ERROR: Desktop converter (soffice.exe) not found in location " + test.config.DesktopConverterLocation);
+                    Console.Error.WriteLine("ERROR: Desktop converter (" + string.Join(" or ", desktopConverterNames) + ") not found in location " + test.config.DesktopConverterLocation);
                     Environment.Exit(1);
                 }
             }
@@ -362,6 +369,8 @@ namespace mso_test
             }
 
             Logger.Initialize(Path.Combine(test.config.BaseDir, "log.txt"));
+            if (!test.config.OnlineConverter)
+                Logger.Write("Desktop converter: " + test.desktopConverter);
 
             test.GetCOOLVersionData();
 
